@@ -117,17 +117,21 @@ void testTimedPresentDecisions()
         assert(decide(base + 2 * P, uncalStale) == Decision::NeedsPhase);
     }
 
-    // 3b. Break 2-frame latch-up: nextFrameEnd + 0.875*P (finish_update free_pages==1 stamp) is Due,
-    //     while explicit presentAtTime: (>= nextFrameEnd + P) stays Early!
+    // 3b. Break 2-frame latch-up: (nextFrameEnd + 0.75*P, nextFrameEnd + 0.9375*P) returns Decision::LatchupBroken
+    //     (which is due()), while boundaries (<= 0.75*P, >= 0.9375*P) and explicit presentAtTime: (>= nextFrameEnd + P) stay Early!
     {
         Clock c{base, base, base - P / 4, P, H, base - 1000, false, true};
         const uint64_t nextFE = (base - P / 4) + P;
-        assert(decide(nextFE + (P * 7) / 8, c) == Decision::Due);
+        assert(decide(nextFE + (P * 3) / 4, c) == Decision::Early);
+        assert(decide(nextFE + (P * 3) / 4 + 1, c) == Decision::LatchupBroken && due(Decision::LatchupBroken));
+        assert(decide(nextFE + (P * 7) / 8, c) == Decision::LatchupBroken && due(Decision::LatchupBroken));
+        assert(decide(nextFE + P - P / 16 - 1, c) == Decision::LatchupBroken);
+        assert(decide(nextFE + P - P / 16, c) == Decision::Early);
         assert(decide(nextFE + P, c) == Decision::Early);
         assert(decide(nextFE + P + P / 8, c) == Decision::Early);
     }
 
-    // 3c. 64-frame telescoping PeriodEstimator cancels intermediate IRQ jitter
+    // 3c. 64-frame telescoping PeriodEstimator cancels intermediate IRQ jitter and resets cleanly on outliers
     {
         native_timed_present::PeriodEstimator est{};
         constexpr uint64_t nominal = 200000;
@@ -140,7 +144,10 @@ void testTimedPresentDecisions()
             if (est.observe(cur, prev, nominal)) updated = true;
             prev = cur;
         }
-        assert(updated && est.measured == actual);
+        assert(updated && est.measured == actual && est.spanCount == 0);
+        // An outlier delta (> nominal + nominal/8) resets spanCount without corrupting measured.
+        assert(!est.observe(prev + nominal + nominal / 4, prev, nominal));
+        assert(est.spanCount == 0 && est.measured == actual);
     }
 
     // 4. Post-sleep timebase invariance (nowContinuous = nowAbsolute + asleep)
@@ -163,6 +170,6 @@ int main()
     testLagHistogramBins();
     testContinuousTimeConversion();
     testTimedPresentDecisions();
-    std::puts("PASS test_frame_lag_and_timed_present: 7-bin lag rounding (-2..4+/unk + extremes), continuousTime post-sleep, TimedPresent Due/Early/Ordinary/OrdinaryUnphased/NeedsPhase");
+    std::puts("PASS test_frame_lag_and_timed_present: 7-bin lag rounding (-2..4+/unk + extremes), continuousTime post-sleep, TimedPresent Due/Early/Ordinary/OrdinaryUnphased/NeedsPhase/LatchupBroken, 64-frame PeriodEstimator");
     return 0;
 }
